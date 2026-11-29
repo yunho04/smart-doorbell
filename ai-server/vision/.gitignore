@@ -4,3 +4,4 @@ __pycache__/
 *.pt
 *.ts
 .venv/
+!knife_vpe_*.pt
