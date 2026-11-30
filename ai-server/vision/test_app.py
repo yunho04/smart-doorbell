@@ -99,6 +99,9 @@ def test_saves_frames_per_event_folder():
 
 def test_latest_page_is_localhost_only():
     assert client.get("/vision/latest").status_code == 403  # TestClient 는 localhost 가 아님
+    post(77)  # 내 PC 에서 열면 상자 그린 사진 + 라벨
+    html = m.latest(SimpleNamespace(client=SimpleNamespace(host="127.0.0.1")))
+    assert "person" in html and "base64," in html
 
 
 def test_rejects_non_image():

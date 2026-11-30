@@ -1,7 +1,7 @@
 ---
 title: Vision 서버 README
 created: 2026-11-16
-updated: 2026-11-16
+updated: 2026-11-29
 tags: [course/클라우드AIoT, project/스마트도어벨, dev/python]
 source: SAD v1.1 3.1 구성도·6.1·8장, ERD v1.1 VISION_RESULTS, 11-16 모델 비교 시험
 status: growing
@@ -22,7 +22,8 @@ set LLM_URL=http://<허인혜 서버>/vision/result      # 맥·리눅스: expor
 uvicorn app:app --host 0.0.0.0 --port 8000
 ```
 
-첫 실행 때 모델 `yoloe-26m-seg.pt`(70MB)와 글 인코더 `mobileclip2_b.ts`(254MB)를 자동으로 받는다. 서버 켜는 데 10초쯤 걸린다.
+첫 실행 때 모델 `yoloe-26l-seg.pt`(79MB)와 글 인코더 `mobileclip2_b.ts`(254MB)를 자동으로 받는다. 서버 켜는 데 10초쯤 걸린다.
+레포에 있는 `knife_vpe_yoloe-26l-seg.pt`(우리 칼 예시 임베딩, 8KB)가 같은 폴더에 있어야 시연용 부엌칼을 잡는다 (아래 11-25).
 테스트: `python test_app.py` → `OK`
 
 ## 연결 시험 (Pi → Vision → LLM, 내 PC 하나로)
@@ -67,6 +68,9 @@ Windows에서는 `localhost` 대신 **`127.0.0.1`**을 쓴다. `localhost`로 �
   - **마스크는 판단 불가**: 얼굴만 잘린 사진 15장은 "face mask" 포함 단어 6종 모두 0, 3배로 키워도 0. 장면 사진(11-16)에선 0.82 → 실제 카메라로 마스크 쓰고 확인해야 함
   - **택배 상자** (집 보안 카메라·배송 장면 데이터셋 19장 + 택배 없는 사진 64장): 기준값 0.4에서 **4/19**, 0.25에서 **7/19**(오탐 1/64) → **0.25로 내림**. "package"·"parcel" 단어는 0/19라 "cardboard box" 유지. 봉투·비닐 택배는 못 잡음. 시연에서 택배 방문이면 **종이 상자를 들고** 오기
 - 1초에 1장이라 장당 0.6초면 충분. 서버가 느리면 `VISION_MODEL=yoloe-26s-seg.pt`
+- **11-25 기본 모델 m → l** (`yoloe-26l-seg.pt`, 장당 0.87초): Pi A event 12의 케이블 칼 오탐(0.33~0.36)이 l에선 0.27 이하로 사라짐
+- **11-25 칼 예시 3장 (YOLOE visual prompt, 학습 아님)**: 시연용 검은 날 부엌칼을 글 'knife'로는 거의 못 잡음 → `knife_ref.py`로 우리 칼 사진 3장에 칼 위치만 알려 줘 임베딩(3×512 숫자)만 `knife_vpe_<모델>.pt`로 저장, 사진은 안 남김. `app.py`가 이 파일이 있으면 같은 'knife' 라벨로 같이 찾는다 (기준값·흉기 규칙 그대로). Pi A event 18(예시에 안 쓴 사진): 칼 3장·연속 1 → **10장·연속 4로 HIGH**. 칼 없는 사진 285장 오탐 2장(연속 아님 → 걸러짐). 11-25 수업 event 21~25 마스크+부엌칼 매번 HIGH
+- 노트북 웹캠으로 바로 확인: `python webcam.py` (`s` 저장, `q` 끝)
 
 ## 1차 위험도 규칙 (`judge()`)
 
@@ -162,12 +166,12 @@ MVP v2 명세 5번 형식. 11-18 형식 `{"frame_no": 42}`도 받는다. **frame
 | `LLM_URL` | 없음 | LLM 서버 주소. 비우면 안 보냄 |
 | `SPRING_URL` | 없음 | Spring 주소 (예: `http://10.21.33.82:8080`). 대표 사진 업로드용 |
 | `SAVE_DIR` | 없음 | 설정하면 사진을 `SAVE_DIR/event{id}_{첫 사진 시각}/frame0001.jpg`로 저장 (테스트용). 방문자 사진이라 기본은 저장 안 함 (SAD 6장). 레포에 올리지 말 것 |
+| `VISION_MODEL` | `yoloe-26l-seg.pt` | 느리면 `yoloe-26m-seg.pt` (칼 예시 파일은 모델마다 따로라 m에선 글로만 찾음) |
+| `VISION_API_TOKEN` | 없음 | 설정하면 Bearer 토큰 검사. 비우면 검사 안 함 (로컬 연동 테스트용) |
 
-확인용 페이지: 서버 PC 브라우저에서 `http://127.0.0.1:8000/vision/latest` — 마지막 사진·위험도·근거를 1초마다 새로고침 (localhost에서만 열림).
+확인용 페이지: 서버 PC 브라우저에서 `http://127.0.0.1:8000/vision/latest` — 마지막 사진(찾은 물체에 빨간 상자)·위험도·근거를 1초마다 새로고침 (localhost에서만 열림).
 
 **현장 점검** (통합 테스트·시연 전): `python check.py` → 내 IP(Pi A 설정과 같아야 함), Vision 서버 켜짐 여부, LLM·Spring 연결을 한 번에 보여 준다. 주소는 `.vscode/tasks.json`(VS Code `Ctrl+Shift+B` 실행 설정)에서 읽으니 IP가 바뀌면 거기만 고친다. 서버 상태는 `GET /health`.
-| `VISION_MODEL` | `yoloe-26m-seg.pt` | 느리면 `yoloe-26s-seg.pt` |
-| `VISION_API_TOKEN` | 없음 | 설정하면 Bearer 토큰 검사. 비우면 검사 안 함 (로컬 연동 테스트용) |
 
 라벨별 신뢰도 기준·배회 시간(30초)·인정 장수(2장)는 `app.py` 맨 위 상수. 현관 카메라 사진으로 조정한다.
 

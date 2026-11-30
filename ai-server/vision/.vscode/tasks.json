@@ -1,5 +1,5 @@
 {
-  // Ctrl+Shift+B = Vision 서버 실행. IP는 11-18 현장(SSU_INFO_WI-FI) 값, 바뀌면 여기만 고친다
+  // Ctrl+Shift+B = Vision 서버 실행. IP는 11-25 수업 값, 바뀌면 여기만 고친다
   "version": "2.0.0",
   "tasks": [
     {
@@ -10,9 +10,10 @@
       "options": {
         "cwd": "${workspaceFolder}",
         "env": {
-          "LLM_URL": "http://10.21.30.230:8001/vision/result",
-          "SPRING_URL": "http://10.21.33.82:8080",
-          "SAVE_DIR": "captures"
+          "LLM_URL": "http://10.21.34.58:8001/vision/result",
+          "SPRING_URL": "http://10.21.36.38:8080",
+          "SAVE_DIR": "captures",
+          "VISION_MODEL": "yoloe-26l-seg.pt"
         }
       },
       "group": { "kind": "build", "isDefault": true },

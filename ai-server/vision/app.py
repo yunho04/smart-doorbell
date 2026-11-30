@@ -19,6 +19,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import requests  # ultralytics 가 이미 깔아 둠 (multipart 업로드용)
+import torch  # ultralytics 와 같이 깔림 (칼 예시 임베딩 읽기)
 from fastapi import BackgroundTasks, Body, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from ultralytics import YOLOE
@@ -32,7 +33,7 @@ MIN_FRAMES = 2  # 라벨이 **연속** 이 장수 이상 나와야 Event 에 반
 LOITER_SEC = 30  # 사람이 이 시간 넘게 보이면 배회
 EVENT_TTL = 600  # 이 시간 동안 사진이 안 오면 Event 상태 삭제
 KEEP_FRAMES = 300  # Event 당 메모리에 남길 사진 수 (대표 사진 업로드용, 1초 1장이면 최근 5분)
-MODEL = os.getenv("VISION_MODEL", "yoloe-26m-seg.pt")  # 서버가 느리면 yoloe-26s-seg.pt (장당 0.6초 -> 0.25초)
+MODEL = os.getenv("VISION_MODEL", "yoloe-26l-seg.pt")  # 11-25 m→l (케이블 칼 오탐 사라짐, 장당 0.87초). 느리면 yoloe-26m-seg.pt (0.6초, 칼 예시 없음)
 LLM_URL = os.getenv("LLM_URL")  # 허인혜 LLM 서버 주소. 비우면 안 보냄
 SPRING_URL = os.getenv("SPRING_URL")  # 최윤호 Spring 주소 (예: http://10.21.33.82:8080). 대표 사진 업로드용
 SAVE_DIR = os.getenv("SAVE_DIR")  # 설정하면 사진을 Event 폴더별 파일로 저장 (테스트용). 방문자 사진이라 기본은 저장 안 함 (SAD 6)
@@ -40,7 +41,12 @@ TOKEN = os.getenv("VISION_API_TOKEN")  # SAD 6.1 장치 키. 비우면 검사 �
 MAX_BYTES = 10 * 1024 * 1024
 
 model = YOLOE(MODEL)
-model.set_classes(list(CLASSES))
+VPE = Path(__file__).with_name(f"knife_vpe_{Path(MODEL).stem}.pt")  # knife_ref.py 로 만든 우리 칼 예시 (모델마다 따로, 없으면 글만)
+if VPE.exists():  # 예시도 이름은 'knife' → 기준값·흉기 규칙 그대로
+    vpe = torch.load(VPE)
+    model.set_classes(list(CLASSES) + ["knife"] * vpe.shape[1], torch.cat([model.get_text_pe(list(CLASSES)), vpe], 1))
+else:
+    model.set_classes(list(CLASSES))
 model.predict(np.zeros((480, 640, 3), np.uint8), verbose=False)  # warm-up: 첫 요청만 느려지는 것 방지
 app = FastAPI(title="doorbell-vision")
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -80,6 +86,26 @@ def confirm(e: dict, labels: set[str]) -> set[str]:
     return e["seen"]
 
 
+def detect(frame) -> list[dict]:
+    """사진 1장 → 라벨별 기준값을 넘은 물체 [{label, confidence, bbox:[x1,y1,x2,y2] 픽셀}]."""
+    boxes = model.predict(frame, conf=min(CLASSES.values()), verbose=False)[0].boxes
+    return [
+        {"label": model.names[int(c)], "confidence": round(float(p), 3), "bbox": [round(v) for v in xyxy]}
+        for c, p, xyxy in zip(boxes.cls, boxes.conf, boxes.xyxy.tolist())
+        if p >= CLASSES[model.names[int(c)]]
+    ]
+
+
+def draw(frame, objects: list[dict]):
+    """찾은 물체마다 빨간 상자 + 이름·확률 (확인 화면용)."""
+    for o in objects:
+        x1, y1, x2, y2 = o["bbox"]
+        cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 0, 255), 2)
+        cv2.putText(frame, f"{o['label']} {o['confidence']:.2f}", (x1, max(y1 - 6, 14)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+    return frame
+
+
 def check_token(authorization: str | None):
     if TOKEN and not secrets.compare_digest((authorization or "").encode(), f"Bearer {TOKEN}".encode()):
         raise HTTPException(401, "invalid token")
@@ -114,13 +140,8 @@ async def analyze(
         raise HTTPException(400, "not an image")
 
     t0 = time.perf_counter()
-    boxes = model.predict(frame, conf=min(CLASSES.values()), verbose=False)[0].boxes
+    objects = detect(frame)
     ms = round((time.perf_counter() - t0) * 1000)
-    objects = [
-        {"label": model.names[int(c)], "confidence": round(float(p), 3), "bbox": [round(v) for v in xyxy]}
-        for c, p, xyxy in zip(boxes.cls, boxes.conf, boxes.xyxy.tolist())
-        if p >= CLASSES[model.names[int(c)]]
-    ]
     persons = sum(o["label"] == "person" for o in objects)
 
     now = time.time()
@@ -186,7 +207,11 @@ def latest(request: Request):
     if not events:
         return page + "아직 받은 사진 없음"
     event_id, e = max(events.items(), key=lambda kv: kv[1]["updated"])
-    r, img = e["result"], base64.b64encode(e["jpeg"][e["frames"]]).decode()
+    if "result" not in e:  # 첫 사진 분석 중
+        return page + "분석 중"
+    r = e["result"]
+    frame = cv2.imdecode(np.frombuffer(e["jpeg"][r["frame_no"]], np.uint8), cv2.IMREAD_COLOR)
+    img = base64.b64encode(cv2.imencode(".jpg", draw(frame, r["objects"]))[1]).decode()
     labels = ", ".join(sorted({o["label"] for o in r["objects"]})) or "없음"
     return (page + f"<p>event {event_id} · frame {r['frame_no']} · {r['captured_at']} · <b>{r['vision_risk_level']}</b>"
             f" · 이번 사진: {labels} · 근거: {', '.join(r['vision_reasons']) or '없음'}</p>"
