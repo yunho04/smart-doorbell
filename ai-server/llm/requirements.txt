@@ -1,0 +1,12 @@
+fastapi
+uvicorn[standard]
+pydantic
+python-multipart
+python-dotenv
+httpx
+pytest
+
+openai>=1.40     # Groq API (OpenAI 호환) 접속용
+
+# 후속 단계 (RAG 임베딩)
+# numpy
