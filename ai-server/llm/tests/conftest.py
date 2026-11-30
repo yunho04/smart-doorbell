@@ -12,6 +12,12 @@ _tmp = Path(tempfile.mkdtemp())
 shutil.copy(ROOT / "data/cases.json", _tmp / "cases.json")
 os.environ["CASES_PATH"] = str(_tmp / "cases.json")
 os.environ["AUDIO_DIR"] = str(_tmp / "audio")
+(_tmp / "replies").mkdir()
+for _code in ("DELIVERY_01", "ASK_AGAIN_01"):   # 테스트용 가짜 응대 음성 (나머지는 없음)
+    (_tmp / "replies" / f"{_code}.wav").write_bytes(b"RIFF-fake-wav")
+os.environ["REPLY_AUDIO_DIR"] = str(_tmp / "replies")
+os.environ["PUBLIC_BASE_URL"] = ""
+os.environ["LOG_DIR"] = str(_tmp / "logs")
 os.environ["PENDING_PATH"] = str(_tmp / "pending_features.json")
 
 # MVP v1처럼 인증 없이 테스트 (인증 테스트는 개별로 켬)

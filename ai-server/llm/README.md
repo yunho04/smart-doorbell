@@ -22,7 +22,7 @@ cp .env.example .env               # SPRING_BASE_URL을 Mac의 실제 LAN IP로 
 - 통합 당일:
   - Spring 담당에게 → `llm.base-url=http://<AI_IP>:8001`
   - Vision 담당에게 → `LLM_URL=http://<AI_IP>:8001/vision/result` (Windows 같은 PC면 `127.0.0.1`)
-  - Pi B 담당에게 → 음성 업로드 주소 `http://<AI_IP>:8001/api/v1/events/{eventId}/audio` (응답의 `responseCode`로 바로 재생)
+  - Pi B 담당에게 → 음성 업로드 주소 `http://<AI_IP>:8001/api/v1/events/{eventId}/audio` (응답의 `responseAudioUrl`을 받아 재생)
   - 내 `.env`에 → `SPRING_BASE_URL=http://<Spring IP>:8080`, `VISION_BASE_URL=http://<Vision IP>:8000`
 
 ## Groq 연결 (STT·LLM)
@@ -75,10 +75,12 @@ Vision·STT 결과는 Spring을 거치지 않고 LLM 서버가 eventId별로 보
 | `POST /api/v1/events/{id}/finalize` | Spring | `{"eventId": 15}` | 202 `{"eventId":15,"status":"ACCEPTED"}` (중복 시 200 `ALREADY_FINALIZED`) | 명세서 4장 |
 | `POST /vision/result` | Vision 서버 | Vision 담당 코드의 JSON 그대로 (`event_id`, `frame_no`, `person_visible_sec`, `package_detected`, `face_covered`, `weapon_labels`, `vision_risk_level`, `vision_reasons` 등) | `{"ok": true}` | Vision README |
 | `GET /vision/result/{id}` | 확인용 | - | 해당 Event의 최신 Vision 결과 | Vision mock_llm과 동일 |
-| `POST /api/v1/events/{id}/audio` | Pi B | multipart: `file` (wav 권장) | 텍스트, 방문 목적, `responseCode`, `sentToSpring` 등 | AI 내부 규약 |
+| `POST /api/v1/events/{id}/audio` | Pi B | multipart: `file` (wav 권장) | 텍스트, 방문 목적, `responseCode`, `responseAudioUrl`, `isLastTurn` 등 | AI 내부 규약 |
+| `GET /api/v1/replies/{code}.wav` | Pi B | - | 응대 음성 wav | `scripts/make_replies_mac.sh`로 생성 |
+| `GET /api/v1/replies` | Pi B | - | 코드·문장·음성 주소 목록 | 확인용 |
 | `GET /api/v1/events/{id}/state` | 디버깅용 | - | 보관 중인 프레임 수, 발화, 대표 프레임, 피처 | - |
 | `GET /health` | 누구나 | - | 상태, Spring 주소 | - |
-| `POST /api/v1/feedback` | Spring | `eventId`, `userLabel`(NORMAL/CAUTION/DANGER), `memo`(선택) | `caseId`, `totalCases`, `updated` | features는 finalize 때 서버가 저장해 둔 값 사용. 없으면 404 |
+| `POST /api/v1/events/{id}/feedback` (또는 `/api/v1/feedback`) | Spring | `eventId`, `summary`(사용자 설명), `accuracyLevel`(LOW/MEDIUM/HIGH = 사용자가 본 위험도) | `caseId`, `totalCases`, `updated` | finalize 후에만 가능 (없으면 404). LOW/MEDIUM/HIGH -> RAG 라벨 NORMAL/CAUTION/DANGER |
 
 ### AI 서버가 Spring으로 보내는 요청
 

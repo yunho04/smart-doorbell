@@ -11,13 +11,20 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.config import settings
-from app.routers import events, feedback, vision
+from app.routers import events, feedback, replies, vision
 from app.services.llm import llm
 from app.services.pending_store import pending_store
 from app.services.rag_store import case_store
 from app.services.stt import stt
+from app.services.templates import TEMPLATES, reply_audio_path
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+from logging.handlers import RotatingFileHandler  # noqa: E402
+
+settings.LOG_DIR.mkdir(parents=True, exist_ok=True)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", handlers=[
+    logging.StreamHandler(),
+    RotatingFileHandler(settings.LOG_DIR / "server.log", maxBytes=5_000_000, backupCount=3, encoding="utf-8"),
+])
 log = logging.getLogger("ai-llm")
 
 app = FastAPI(title="Smart Doorbell STT·LLM Server", version="mvp-v1")
@@ -25,6 +32,7 @@ app = FastAPI(title="Smart Doorbell STT·LLM Server", version="mvp-v1")
 app.include_router(vision.router)
 app.include_router(events.router)
 app.include_router(feedback.router)
+app.include_router(replies.router)
 
 
 @app.get("/health", tags=["health"])
@@ -35,6 +43,7 @@ def health():
         "llm": llm.model_name,
         "rag_cases": len(case_store),
         "pending_feedback": len(pending_store),
+        "reply_audio": f"{sum(reply_audio_path(c) is not None for c in TEMPLATES)}/{len(TEMPLATES)}",
         "spring_base_url": settings.SPRING_BASE_URL,
     }
 
@@ -52,7 +61,11 @@ async def log_requests(request: Request, call_next):
 
 # ---------- 에러 형식 통일: {error_code, message} ----------
 @app.exception_handler(RequestValidationError)
-async def validation_error(_: Request, exc: RequestValidationError):
+async def validation_error(request: Request, exc: RequestValidationError):
+    # 어떤 본문이 왔는지 로그에 남긴다 (통합 테스트 때 형식 맞추기용)
+    body = exc.body if isinstance(exc.body, (dict, list, str)) else None
+    log.warning("422 형식 오류 %s %s body=%s errors=%s", request.method, request.url.path, body,
+                [f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()])
     return JSONResponse(status_code=422, content={"error_code": "INVALID_REQUEST", "message": str(exc.errors())})
 
 

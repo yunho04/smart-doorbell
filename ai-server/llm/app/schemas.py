@@ -7,7 +7,7 @@
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 from pydantic.alias_generators import to_camel
 
 
@@ -56,6 +56,15 @@ class SpringResponseRequest(CamelModel):
     response_text: str
 
 
+class ConversationTurn(CamelModel):
+    """AI 응대 한 번 (방문자 발화 -> AI 응대)"""
+    turn_no: int
+    visitor_text: str
+    purpose: Purpose
+    response_code: str
+    response_text: str
+
+
 class SpringResultRequest(CamelModel):
     """LLM -> Spring : POST /api/v1/events/{eventId}/result
 
@@ -67,6 +76,10 @@ class SpringResultRequest(CamelModel):
     summary: str
     response_code: str | None = None
     response_text: str | None = None
+    # AI 응대 요약 (음성 응대가 없었으면 purpose=null, conversationSummary=null, conversation=[])
+    purpose: Purpose | None = None                  # 마지막으로 판단한 방문 목적
+    conversation_summary: str | None = None         # 응대 내용 한 줄 요약 (앱 목록 표시용)
+    conversation: list[ConversationTurn] = []       # 턴별 상세 (앱 상세 화면용)
 
 
 # =====================================================================
@@ -116,6 +129,7 @@ class AudioResult(CamelModel):
     purpose_confidence: float
     response_code: str
     response_text: str
+    response_audio_url: str | None = None   # Pi B가 받아서 재생할 응대 음성 (파일이 없으면 null)
     sent_to_spring: bool
     is_last_turn: bool
     processing_ms: int
@@ -146,11 +160,42 @@ class EventFeatures(CamelModel):
     purpose_confidence: float = Field(0.0, ge=0, le=1)
 
 
-class FeedbackRequest(CamelModel):
-    """Spring -> LLM : 사용자가 앱에서 남긴 평가. features는 LLM 서버가 finalize 때 저장해 둔 값을 쓴다."""
+LABEL_ALIASES = {
+    "NORMAL": "NORMAL", "SAFE": "NORMAL", "LOW": "NORMAL", "정상": "NORMAL", "안전": "NORMAL",
+    "CAUTION": "CAUTION", "WARNING": "CAUTION", "MEDIUM": "CAUTION", "주의": "CAUTION",
+    "DANGER": "DANGER", "DANGEROUS": "DANGER", "HIGH": "DANGER", "위험": "DANGER",
+}
+
+
+class _FeedbackBody(CamelModel):
+    """Spring -> LLM 피드백 본문 (팀 통일 형식)
+
+    { "eventId": 27, "summary": "낯선 방문자가 현관 앞에 장시간 머물렀음", "accuracyLevel": "HIGH" }
+    - accuracyLevel: 사용자가 본 실제 위험도 LOW/MEDIUM/HIGH -> RAG 라벨 NORMAL/CAUTION/DANGER
+    - summary: 사용자 설명 (사례 memo로 저장)
+    예전 형식(userLabel, memo)과 한글(정상/주의/위험)도 받는다.
+    """
+    user_label: UserLabel = Field(validation_alias=AliasChoices(
+        "accuracyLevel", "accuracy_level", "userLabel", "user_label", "label", "feedback", "riskLevel"))
+    memo: str | None = Field(default=None, max_length=500,
+                             validation_alias=AliasChoices("summary", "memo", "comment", "note", "content"))
+
+    @field_validator("user_label", mode="before")
+    @classmethod
+    def _normalize_label(cls, v):
+        if isinstance(v, str):
+            return LABEL_ALIASES.get(v.strip().upper(), LABEL_ALIASES.get(v.strip(), v))
+        return v
+
+
+class FeedbackRequest(_FeedbackBody):
+    """POST /api/v1/feedback (eventId 필수)"""
     event_id: int
-    user_label: UserLabel
-    memo: str | None = Field(default=None, max_length=200)
+
+
+class EventFeedbackRequest(_FeedbackBody):
+    """POST /api/v1/events/{eventId}/feedback (eventId는 경로에 있으므로 생략 가능)"""
+    event_id: int | None = None
 
 
 class FeedbackResponse(CamelModel):

@@ -7,15 +7,17 @@ eventId에 대해 AI 파트가 보유한 Vision 결과와 STT 기록을 종합�
 -> 흉기·얼굴 가림처럼 Vision이 HIGH로 본 상황을 LLM이 낮추지 못하게 한다 (NFR-01).
 """
 import logging
+import time
 from datetime import datetime
 
 from app.config import settings
-from app.schemas import EventFeatures, Purpose, RiskLevel, SpringResultRequest
+from app.schemas import EventFeatures, Purpose, RiskLevel, SpringResultRequest, ConversationTurn
 from app.services.event_cache import EventData, event_cache
 from app.services.llm import llm
 from app.services.rag_store import case_store
 from app.services.pending_store import pending_store
 from app.services.spring_client import send_result
+from app.services.trace import trace
 from app.services.vision_client import send_representative
 
 log = logging.getLogger("ai-llm")
@@ -77,6 +79,19 @@ def vision_reasons(data: EventData) -> list[str]:
     return list(v.vision_reasons) if v else []
 
 
+PURPOSE_KO = {"DELIVERY": "택배", "VISIT": "방문", "REPAIR": "점검·수리", "OTHER": "기타", "UNKNOWN": "불분명"}
+
+
+def conversation_summary(voices) -> str | None:
+    """예: 방문 목적 택배 (응대 1회) · 방문자 "택배 왔습니다" → 안내 "택배는 문 앞에 놓아 주세요. 감사합니다." """
+    if not voices:
+        return None
+    last = voices[-1]
+    said = " / ".join(f'"{v.transcript}"' for v in voices if v.transcript) or "(발화 인식 안 됨)"
+    return (f"방문 목적 {PURPOSE_KO.get(last.purpose.value, last.purpose.value)} (응대 {len(voices)}회) · "
+            f"방문자 {said} → 안내 \"{last.response_text}\"")
+
+
 def analyze(event_id: int) -> tuple[SpringResultRequest, dict]:
     """최종 위험도·요약을 만든다. (Spring 전송은 하지 않음)"""
     data = event_cache.get(event_id)
@@ -91,7 +106,13 @@ def analyze(event_id: int) -> tuple[SpringResultRequest, dict]:
 
     # 1) Retrieval: 유사 사례 검색  2) Generation: LLM 위험도 판단 + 요약 (한 번의 호출)
     examples = case_store.search(features, k=settings.RAG_TOP_K)
+    t0 = time.perf_counter()
     out = llm.analyze_event(features, transcripts, examples, reasons_v)
+    trace(event_id, "llm_analyze", model=out.get("model_name"),
+          input={"features": features.model_dump(mode="json"), "transcripts": transcripts,
+                 "vision_reasons": reasons_v, "cases": [f"{c['case_id']}:{c['label']}" for c in examples]},
+          output={k: (v.value if hasattr(v, "value") else v) for k, v in out.items() if k != "model_name"},
+          ms=int((time.perf_counter() - t0) * 1000))
     llm_level, reason, summary = out["risk_level"], out["reason"], out["summary"]
 
     # 3) Vision 1차 위험도보다 낮출 수 없음 (LLM이 규칙을 어겨도 코드에서 한 번 더 막음)
@@ -109,6 +130,11 @@ def analyze(event_id: int) -> tuple[SpringResultRequest, dict]:
         "features": features,
     }
     return SpringResultRequest(risk_level=final_level, summary=summary,
+                               purpose=last.purpose if last else None,
+                               conversation_summary=conversation_summary(data.voices),
+                               conversation=[ConversationTurn(turn_no=v.turn_no, visitor_text=v.transcript,
+                                                              purpose=v.purpose, response_code=v.response_code,
+                                                              response_text=v.response_text) for v in data.voices],
                                response_code=last.response_code if last else None,
                                response_text=last.response_text if last else None), detail
 
@@ -123,7 +149,9 @@ def finalize_event(event_id: int) -> bool:
     if d.get("features") is not None:
         pending_store.save(event_id, d["features"])
     sent = send_result(event_id, result)
+    trace(event_id, "result_out", to="Spring", ok=sent, body=result.model_dump(by_alias=True, mode="json"))
     # 대표 사진: LLM이 고른 frame_no를 Vision에 보내면 Vision이 Spring /image로 원본 업로드
     if d["best_frame_no"] is not None:
-        send_representative(event_id, d["best_frame_no"])
+        ok = send_representative(event_id, d["best_frame_no"])
+        trace(event_id, "representative_out", to="Vision", ok=ok, frame_no=d["best_frame_no"])
     return sent

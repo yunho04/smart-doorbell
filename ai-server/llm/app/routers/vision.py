@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends
 from app.schemas import VisionResult
 from app.security import verify_internal_token
 from app.services.event_cache import event_cache
+from app.services.trace import trace
 
 log = logging.getLogger("ai-llm")
 router = APIRouter(prefix="/vision", tags=["vision"], dependencies=[Depends(verify_internal_token)])
@@ -25,9 +26,11 @@ def receive_vision(result: VisionResult):
     event_cache.add_vision(result)
     changed = prev is None or (prev.vision_risk_level, prev.vision_reasons) != (result.vision_risk_level, result.vision_reasons)
     # 매초 오므로 처음과 위험도·근거가 바뀔 때만 INFO, 나머지는 DEBUG
-    (log.info if changed else log.debug)("Vision 수신 eventId=%s frame=%s person=%s %s %s",
-        result.event_id, result.frame_no, result.person_count,
-        result.vision_risk_level.value, result.vision_reasons)
+    if changed:   # 매초 오므로 처음과 위험도·근거가 바뀔 때만 기록
+        trace(result.event_id, "vision_in", frame=result.frame_no, person=result.person_count,
+              level=result.vision_risk_level.value, reasons=result.vision_reasons)
+    else:
+        log.debug("Vision 수신 eventId=%s frame=%s", result.event_id, result.frame_no)
     return {"ok": True}
 
 

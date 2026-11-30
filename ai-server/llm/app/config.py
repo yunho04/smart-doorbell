@@ -62,6 +62,14 @@ class Settings:
     CASES_PATH: Path = BASE_DIR / os.getenv("CASES_PATH", "data/cases.json")
     TEMPLATES_PATH: Path = BASE_DIR / "data/reply_templates.json"
 
+    # 응대 음성 파일 (코드명.wav). Pi B는 /audio 응답의 responseAudioUrl로 받아 재생한다
+    REPLY_AUDIO_DIR: Path = BASE_DIR / os.getenv("REPLY_AUDIO_DIR", "data/replies")
+    # Pi가 접근할 내 서버 주소 (예: http://10.21.33.50:8001). 비우면 Pi가 요청한 주소를 그대로 사용
+    # 로그: logs/server.log (터미널과 같은 내용), logs/events.jsonl (이벤트별 처리 기록)
+    LOG_DIR: Path = BASE_DIR / os.getenv("LOG_DIR", "logs")
+    TRACE_ENABLED: bool = os.getenv("TRACE_ENABLED", "true").lower() == "true"
+    PUBLIC_BASE_URL: str = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+
     # 피드백 대기 features (finalize 후 저장, 피드백이 오면 RAG 사례로 옮김). storage/는 git에 안 올라감
     PENDING_PATH: Path = BASE_DIR / os.getenv("PENDING_PATH", "storage/pending_features.json")
     PENDING_KEEP_DAYS: int = int(os.getenv("PENDING_KEEP_DAYS", "7"))

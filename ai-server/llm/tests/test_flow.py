@@ -300,3 +300,102 @@ def test_pending_survives_restart_and_expires(monkeypatch, tmp_path):
     t = ps.now()
     monkeypatch.setattr(ps, "now", lambda: t + 8 * 86400)        # 8일 뒤
     assert ps.PendingStore(path, keep_days=7).get(1) is None     # 7일 지나면 삭제
+
+
+# ---------- 응대 음성 (내 서버 -> Pi B) ----------
+def test_audio_response_has_reply_audio_url():
+    body = audio(60, "delivery.wav").json()
+    assert body["responseCode"] == "DELIVERY_01"
+    assert body["responseAudioUrl"] == "http://testserver/api/v1/replies/DELIVERY_01.wav"
+    r = client.get("/api/v1/replies/DELIVERY_01.wav")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and r.content == b"RIFF-fake-wav"
+
+
+def test_reply_audio_missing_file_gives_null_and_404():
+    body = audio(61, "repair.wav").json()
+    assert body["responseCode"] == "REPAIR_01" and body["responseAudioUrl"] is None
+    assert client.get("/api/v1/replies/REPAIR_01.wav").status_code == 404
+
+
+def test_reply_audio_rejects_unknown_code():
+    assert client.get("/api/v1/replies/..%2F..%2F.env.wav").status_code == 404
+    assert client.get("/api/v1/replies/NOPE_01.wav").status_code == 404
+
+
+def test_reply_list_and_public_base_url(monkeypatch):
+    from app.services import templates
+    monkeypatch.setattr(templates.settings, "PUBLIC_BASE_URL", "http://10.0.0.5:8001")
+    items = {x["code"]: x for x in client.get("/api/v1/replies").json()}
+    assert len(items) == 6
+    assert items["DELIVERY_01"]["audioUrl"] == "http://10.0.0.5:8001/api/v1/replies/DELIVERY_01.wav"
+    assert items["VISIT_01"]["ready"] is False and items["VISIT_01"]["audioUrl"] is None
+
+
+def test_event_scoped_feedback_path():
+    audio(52, "delivery.wav")
+    finalize(52)
+    r = client.post("/api/v1/events/52/feedback", json={"userLabel": "DANGER"})
+    assert r.status_code == 200 and r.json()["updated"] is False
+    r = client.post("/api/v1/events/52/feedback", json={"eventId": 99, "userLabel": "NORMAL"})
+    assert r.status_code == 400
+
+
+def test_event_feedback_accepts_label_variants():
+    for i, body in enumerate([{"label": "caution"}, {"feedback": "위험"}, {"riskLevel": "LOW", "comment": "택배"}]):
+        eid = 70 + i
+        audio(eid, "delivery.wav")
+        finalize(eid)
+        r = client.post(f"/api/v1/events/{eid}/feedback", json=body)
+        assert r.status_code == 200, r.json()
+    from app.services.rag_store import case_store
+    assert [case_store.find_by_event(e)["label"] for e in (70, 71, 72)] == ["CAUTION", "DANGER", "NORMAL"]
+    assert case_store.find_by_event(72)["memo"] == "택배"
+
+
+def test_trace_records_whole_flow():
+    vision(80, 1, 0)
+    audio(80, "delivery.wav")
+    finalize(80)
+    steps = [r["step"] for r in client.get("/api/v1/events/80/trace").json()]
+    for s in ("vision_in", "audio_in", "stt", "llm_purpose", "reply_out", "finalize_in", "llm_analyze", "result_out"):
+        assert s in steps, (s, steps)
+    rows = {r["step"]: r for r in client.get("/api/v1/events/80/trace").json()}
+    assert rows["reply_out"]["code"] == "DELIVERY_01"
+    assert "summary" in rows["llm_analyze"]["output"]
+    assert rows["result_out"]["body"]["riskLevel"] in ("LOW", "MEDIUM", "HIGH")
+
+
+def test_feedback_team_format():
+    from app.services.rag_store import case_store
+    for eid, level, want in ((90, "HIGH", "DANGER"), (91, "MEDIUM", "CAUTION"), (92, "LOW", "NORMAL")):
+        audio(eid, "delivery.wav")
+        finalize(eid)
+        body = {"eventId": eid, "summary": "낯선 방문자가 현관 앞에 장시간 머물렀음", "accuracyLevel": level}
+        r = client.post(f"/api/v1/events/{eid}/feedback", json=body)
+        assert r.status_code == 200, r.json()
+        c = case_store.find_by_event(eid)
+        assert c["label"] == want and c["memo"] == body["summary"]
+    audio(93, "delivery.wav"); finalize(93)
+    assert client.post("/api/v1/feedback", json={"eventId": 93, "summary": "x", "accuracyLevel": "LOW"}).status_code == 200
+
+
+def test_result_includes_conversation(monkeypatch):
+    sent = {}
+    import app.services.analyzer as an
+    monkeypatch.setattr(an, "send_result", lambda eid, body: sent.setdefault("body", body.model_dump(by_alias=True, mode="json")) or True)
+    audio(95, "delivery.wav")
+    finalize(95)
+    b = sent["body"]
+    assert b["purpose"] == "DELIVERY"
+    assert b["conversation"][0]["turnNo"] == 1 and b["conversation"][0]["responseCode"] == "DELIVERY_01"
+    assert "택배" in b["conversationSummary"] and "응대 1회" in b["conversationSummary"]
+
+
+def test_result_without_voice_has_empty_conversation(monkeypatch):
+    sent = {}
+    import app.services.analyzer as an
+    monkeypatch.setattr(an, "send_result", lambda eid, body: sent.setdefault("body", body.model_dump(by_alias=True, mode="json")) or True)
+    vision(96, 1, 0)
+    finalize(96)
+    b = sent["body"]
+    assert b["purpose"] is None and b["conversationSummary"] is None and b["conversation"] == []
