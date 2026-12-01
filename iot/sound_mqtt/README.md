@@ -4,7 +4,7 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 
 1. 사운드 센서 소리 감지 → MQTT 발행 + HTTP 업로드 (통신 경로 검증)
 2. Spring Boot에서 이벤트 발생 알림이 오면 USB 헤드셋 마이크로 5초 간격 녹음을 반복해 LLM(AI 서버)으로 업로드하고, 응답의 `isLastTurn`이 `true`가 오면 종료(`record_audio.py`). 소리 감지와는 무관하게 동작한다
-3. 서버가 보낸 응답 메시지를 MQTT로 받아 TTS로 재생(`response_speaker.py`)
+3. MQTT로 응답(`responseCode`, `responseText`)이 오면 AI 서버의 미리 만든 응답 음성(wav)을 내려받아 재생하고, 파일이 없거나 받지 못하면 `responseText`를 gTTS로 읽어 재생(`response_speaker.py`)
 
 카메라, 충격센서, 레이더, 모터(이중 잠금장치)는 구현 범위가 아니다. 소리 감지 센서는 "기준 이상의 소리가 났다"만 알려주며 사람과 다른 소리를 구분하지 않는다. 아래 값은 2026-11-25 기준 사용자 실행 결과이며, 자동화 테스트는 작성하지 않았고 모든 검증은 수동으로 했다.
 
@@ -13,7 +13,8 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 | 구분 | 요구사항과 확인 상태 |
 |---|---|
 | 파이 | Raspberry Pi 4B (4GB), Raspberry Pi OS(Debian 기반), Python 3.13 (실행 출력의 경로 `python3.13` 기준). 가상환경은 `--system-site-packages`로 생성 |
-| 파이 패키지 | `gpiozero`(OS 기본 제공 패키지 사용), `paho-mqtt` 2.x(`CallbackAPIVersion` 사용), `requests`, `gTTS`. `gpiozero`를 제외한 패키지는 가상환경에 pip로 설치 |
+| 파이 패키지 | `gpiozero`(OS 기본 제공 패키지 사용), `paho-mqtt` 2.x(`CallbackAPIVersion` 사용), `requests`, `gTTS`(wav가 없을 때의 대체용). `gpiozero`를 제외한 패키지는 가상환경에 pip로 설치 |
+| 파이 시스템 도구 | `arecord`/`aplay`(ALSA, 녹음과 wav 재생), `mpg123`(TTS로 만든 mp3 재생, `sudo apt install mpg123`) |
 | 오디오 장치 | USB 헤드셋(HyperX Cloud Stinger S)을 마이크와 스피커로 사용. 파이에서 ALSA card 3으로 인식됨 (번호는 연결 순서에 따라 바뀔 수 있으므로 `arecord -l`로 확인) |
 | 맥북(임시 서버) | Docker Desktop, `eclipse-mosquitto` 이미지, FastAPI + uvicorn + python-multipart |
 | 센서 | AO / G / + / DO 4핀 사운드 센서 모듈 (디지털 출력 DO만 사용, AO 미연결) |
@@ -25,7 +26,7 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 |---|---|---|
 | `sound_upload.py` | 소리 감지 시 MQTT 발행 + `sample.wav` HTTP 업로드. 맥북 IP를 실행 인자로 받음 | 검증됨 |
 | `record_audio.py` | 이벤트 발생 알림을 받으면 5초 간격으로 녹음해 LLM(AI 서버)으로 전송, `isLastTurn: true` 응답이 오면 종료. 서버 주소는 실행 인자 | 작성 완료 |
-| `response_speaker.py` | `doorbell/{deviceId}/response` 토픽을 구독하고 수신한 응답을 gTTS로 음성 변환해 재생 | 작성 완료 |
+| `response_speaker.py` | `doorbell/{deviceId}/response` 토픽을 구독하고, `responseCode`의 응답 음성(wav)을 AI 서버에서 내려받아 `aplay`로 재생. 파일이 없으면 `responseText`를 gTTS로 변환해 `mpg123`으로 재생 | 작성 완료 |
 | `tools/sound_event.py` | 센서 연결 확인용. 소리 감지 시각만 출력 | 검증됨 |
 | `tools/mock_server.py` | 업로드 받는 임시 FastAPI 서버. 받은 파일을 `uploads/`에 저장. 백엔드 서버가 나오면 대체 | 검증됨 |
 
@@ -59,7 +60,7 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 | 파이 → 브로커 | MQTT | `doorbell/{deviceId}/sensor` | 센서 감지 |
 | 파이 → 브로커 | MQTT | `doorbell/{deviceId}/event` | 이벤트 |
 | 파이 → 서버 | HTTP POST | `/api/v1/events/{eventId}/image` | 사진 업로드 |
-| 브로커 → 파이 | MQTT | `doorbell/{deviceId}/response` | 응답 메시지 (`response_speaker.py`가 수신) |
+| 브로커 → 파이 | MQTT | `doorbell/{deviceId}/response` | JSON `eventId`, `responseText`, `responseCode` (`response_speaker.py`가 수신해 재생) |
 
 파이 코드는 이 규격에 맞춰 수정하고 별도 커밋으로 반영한다. 녹음 파일은 파이가 AI 서버(FastAPI)로 직접 HTTP 전송하고, 서버 주소는 자주 바뀌어 실행 인자로 넘긴다.
 
@@ -68,6 +69,13 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 1. Spring Boot에서 이벤트가 발생했다는 알림이 오면 녹음을 시작한다. 소리 센서 감지 여부와는 무관하다.
 2. 5초 단위로 녹음해 LLM(AI 서버)으로 보낸다.
 3. LLM 응답에 `isLastTurn: true`가 올 때까지 2번을 반복하고, 오면 녹음을 종료한다.
+
+### 응답 재생 흐름 (`response_speaker.py`)
+
+1. `doorbell/{deviceId}/response`로 `eventId`, `responseText`, `responseCode`가 담긴 JSON을 받는다.
+2. AI 서버에서 `GET {AI서버주소}/api/v1/replies/{responseCode}.wav`로 미리 만든 응답 음성을 내려받아(타임아웃 5초) `aplay`로 재생한다.
+3. 파일이 없거나(HTTP 200이 아님), wav 형식이 아니거나, 요청에 실패하거나, AI 서버 주소를 주지 않았으면 `responseText`를 gTTS로 변환해 `mpg123`으로 재생한다.
+4. 응답이 연달아 와도 소리가 겹치지 않게 한 번에 하나씩 재생한다.
 
 ## 검증 결과
 
@@ -82,7 +90,7 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 | 소리 감지 → MQTT + 파일 업로드 | `sound_upload.py`, 맥북 `uploads/`에 파일 생성 | 확인 |
 | USB 헤드셋 마이크 녹음 | `arecord`로 5초 녹음 | 확인 |
 | `record_audio.py` 5초 간격 녹음 → LLM 전송 → `isLastTurn` 종료 | AI 서버(Groq Whisper STT) 응답 확인 | 미확인 |
-| `response_speaker.py` 응답 수신 → 재생 | `doorbell/{deviceId}/response` 발행 후 재생 | 미확인 |
+| `response_speaker.py` 응답 수신 → wav 재생, 없으면 TTS 대체 | `doorbell/{deviceId}/response` 발행 후 재생 | 미확인 |
 | Tailscale 원격 접속 | - | 미설치 |
 | 카메라 | - | 미연결 |
 
@@ -121,6 +129,7 @@ docker exec -it mosquitto mosquitto_sub -h localhost -p 1883 -d -t "sensor/sound
 python3 -m venv --system-site-packages ~/venv
 source ~/venv/bin/activate
 pip install paho-mqtt requests gTTS
+sudo apt install mpg123
 
 # 헤드셋 인식 확인 (card 번호 확인) 및 5초 녹음 테스트
 arecord -l
@@ -140,10 +149,11 @@ EOF
 python tools/sound_event.py                 # 센서 감지 확인
 python sound_upload.py <맥북IP>             # 감지 → MQTT + 업로드
 python record_audio.py <서버주소>           # 이벤트 기반 녹음 → AI 서버 업로드
-python response_speaker.py <브로커IP>       # 응답 수신 → TTS 재생
+python response_speaker.py <브로커IP> [DEVICE_ID] [AI서버주소]   # 응답 수신 → wav 재생(없으면 TTS)
+# 예: python response_speaker.py <브로커IP> 1 http://<AI서버IP>:8001
 ```
 
-`record_audio.py`와 `response_speaker.py`의 실제 실행 인자는 각 파일 상단의 사용법을 따른다.
+`record_audio.py`의 실행 인자는 파일 상단의 사용법을 따른다. `response_speaker.py`는 `DEVICE_ID`(기본 1)와 `AI서버주소`를 생략할 수 있고, 서버 주소를 생략하면(환경변수 `AI_BASE_URL`도 없으면) 항상 TTS로만 재생한다. 재생 장치는 환경변수 `SPEAKER_DEVICE`로 바꿀 수 있다(기본 `plughw:3,0`).
 
 정상이면 `sound_upload.py`는 파이에 `소리 감지 -> MQTT 발행`과 `업로드 결과: {...}`가 출력되고, 맥북 구독 터미널에 `detected`가 나타나며, 맥북 `uploads/`에 `<타임스탬프>_sample.wav`가 저장된다.
 
