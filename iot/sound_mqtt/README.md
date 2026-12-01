@@ -3,7 +3,7 @@
 LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 다음과 같다.
 
 1. 사운드 센서 소리 감지 → MQTT 발행 + HTTP 업로드 (통신 경로 검증)
-2. USB 헤드셋 마이크로 녹음(`record_audio.py`) 후 AI 서버로 업로드
+2. Spring Boot에서 이벤트 발생 알림이 오면 USB 헤드셋 마이크로 5초 간격 녹음을 반복해 LLM(AI 서버)으로 업로드하고, 응답의 `isLastTurn`이 `true`가 오면 종료(`record_audio.py`). 소리 감지와는 무관하게 동작한다
 3. 서버가 보낸 응답 메시지를 MQTT로 받아 TTS로 재생(`response_speaker.py`)
 
 카메라, 충격센서, 레이더, 모터(이중 잠금장치)는 구현 범위가 아니다. 소리 감지 센서는 "기준 이상의 소리가 났다"만 알려주며 사람과 다른 소리를 구분하지 않는다. 아래 값은 2026-11-25 기준 사용자 실행 결과이며, 자동화 테스트는 작성하지 않았고 모든 검증은 수동으로 했다.
@@ -24,7 +24,7 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 | 파일 | 설명 | 상태 |
 |---|---|---|
 | `sound_upload.py` | 소리 감지 시 MQTT 발행 + `sample.wav` HTTP 업로드. 맥북 IP를 실행 인자로 받음 | 검증됨 |
-| `record_audio.py` | MQTT 이벤트(CREATED/ENDED)에 맞춰 녹음하고 AI 서버로 업로드. 서버 주소는 실행 인자 | 작성 완료 |
+| `record_audio.py` | 이벤트 발생 알림을 받으면 5초 간격으로 녹음해 LLM(AI 서버)으로 전송, `isLastTurn: true` 응답이 오면 종료. 서버 주소는 실행 인자 | 작성 완료 |
 | `response_speaker.py` | `doorbell/{deviceId}/response` 토픽을 구독하고 수신한 응답을 gTTS로 음성 변환해 재생 | 작성 완료 |
 | `tools/sound_event.py` | 센서 연결 확인용. 소리 감지 시각만 출력 | 검증됨 |
 | `tools/mock_server.py` | 업로드 받는 임시 FastAPI 서버. 받은 파일을 `uploads/`에 저장. 백엔드 서버가 나오면 대체 | 검증됨 |
@@ -63,6 +63,12 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 
 파이 코드는 이 규격에 맞춰 수정하고 별도 커밋으로 반영한다. 녹음 파일은 파이가 AI 서버(FastAPI)로 직접 HTTP 전송하고, 서버 주소는 자주 바뀌어 실행 인자로 넘긴다.
 
+### 녹음 흐름 (`record_audio.py`)
+
+1. Spring Boot에서 이벤트가 발생했다는 알림이 오면 녹음을 시작한다. 소리 센서 감지 여부와는 무관하다.
+2. 5초 단위로 녹음해 LLM(AI 서버)으로 보낸다.
+3. LLM 응답에 `isLastTurn: true`가 올 때까지 2번을 반복하고, 오면 녹음을 종료한다.
+
 ## 검증 결과
 
 | 항목 | 확인 방법 | 결과 |
@@ -75,7 +81,7 @@ LLM 초인종의 Edge/IoT(Raspberry Pi) 파트 구현이다. 현재 범위는 �
 | 소리 감지 → MQTT 발행 | 맥북 구독 쪽에 `detected` 출력 | 확인 |
 | 소리 감지 → MQTT + 파일 업로드 | `sound_upload.py`, 맥북 `uploads/`에 파일 생성 | 확인 |
 | USB 헤드셋 마이크 녹음 | `arecord`로 5초 녹음 | 확인 |
-| `record_audio.py` 녹음 → AI 서버 업로드 | AI 서버(Groq Whisper STT) 응답 확인 | 미확인 |
+| `record_audio.py` 5초 간격 녹음 → LLM 전송 → `isLastTurn` 종료 | AI 서버(Groq Whisper STT) 응답 확인 | 미확인 |
 | `response_speaker.py` 응답 수신 → 재생 | `doorbell/{deviceId}/response` 발행 후 재생 | 미확인 |
 | Tailscale 원격 접속 | - | 미설치 |
 | 카메라 | - | 미연결 |
@@ -152,7 +158,7 @@ python response_speaker.py <브로커IP>       # 응답 수신 → TTS 재생
 ## 한계와 다음 작업
 
 - 센서는 소리 유무만 알려주며, 음성 내용이나 크기 수치는 알 수 없다. 크기 수치가 필요하면 AO를 ADC 칩에 연결해야 한다.
-- `sound_upload.py`의 업로드 파일은 프로그램이 만든 `sample.wav`다. 실제 녹음 업로드는 `record_audio.py`가 담당한다.
+- `sound_upload.py`는 통신 경로 검증용이며 업로드 파일은 프로그램이 만든 `sample.wav`다. 실제 녹음 업로드는 이벤트 알림으로 시작하는 `record_audio.py`가 담당한다.
 - `sound_upload.py`의 MQTT 토픽과 업로드 엔드포인트는 임시 규약이다. 백엔드 명세(`doorbell/{deviceId}/...`, `/api/v1/events/{eventId}/image`)에 맞춰 코드를 수정해야 한다.
 - 브로커 인증은 구현하지 않았다.
 - 집 밖 접속(Tailscale)은 아직 설정하지 않았다.
