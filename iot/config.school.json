@@ -9,5 +9,7 @@
   "sensor_backend": "rpi_gpio",
   "trigger_bcm": 20,
   "echo_bcm": 16,
-  "vision_interval_s": 1
+  "vision_interval_s": 1,
+  "near_cm": 110,
+  "far_cm": 120
 }
